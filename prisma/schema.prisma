@@ -1,0 +1,409 @@
+// ============================================
+// 装机吧线上商店 — Prisma 数据库 Schema (SQLite)
+// 生产环境可切换为 PostgreSQL，见 prisma.config.ts
+// ============================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// 用户与认证
+// ============================================
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  phone        String?
+  passwordHash String
+  name         String
+  avatar       String?
+  role         String   @default("CUSTOMER")  // ADMIN | CUSTOMER
+  status       String   @default("ACTIVE")    // ACTIVE | DISABLED
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  addresses  UserAddress[]
+  orders     Order[]
+  reviews    Review[]
+  coupons    UserCoupon[]
+  diyBuilds  DiyBuild[]
+  cartItems  CartItem[]
+
+  @@map("users")
+}
+
+model UserAddress {
+  id        String   @id @default(uuid())
+  userId    String
+  receiver  String
+  phone     String
+  province  String
+  city      String
+  district  String
+  detail    String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_addresses")
+}
+
+// ============================================
+// 商品
+// ============================================
+
+model Category {
+  id        String    @id @default(uuid())
+  name      String
+  slug      String    @unique
+  parentId  String?
+  level     Int       @default(1)
+  sort      Int       @default(0)
+  icon      String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+  compatibilityRules1 CompatibilityRule[] @relation("Category1")
+  compatibilityRules2 CompatibilityRule[] @relation("Category2")
+
+  @@map("categories")
+}
+
+model Brand {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  logo        String?
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+
+  @@map("brands")
+}
+
+model Product {
+  id              String   @id @default(uuid())
+  name            String
+  slug            String   @unique
+  categoryId      String
+  brandId         String
+  description     String?  // 富文本 HTML
+  mainImage       String?
+  images          String   @default("[]")  // JSON string[]
+  status          String   @default("DRAFT")  // DRAFT | PUBLISHED | ARCHIVED
+  isHot           Boolean  @default(false)
+  isNew           Boolean  @default(false)
+  salesCount      Int      @default(0)
+  seoTitle        String?
+  seoDescription  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  category    Category           @relation(fields: [categoryId], references: [id])
+  brand       Brand              @relation(fields: [brandId], references: [id])
+  skus        ProductSku[]
+  attributes  ProductAttribute[]
+  specGroups  ProductSpecGroup[]
+  reviews     Review[]
+
+  @@map("products")
+}
+
+model ProductSku {
+  id           String  @id @default(uuid())
+  productId    String
+  skuCode      String  @unique
+  specs        String  @default("{}")  // JSON
+  price        Float
+  marketPrice  Float?
+  stock        Int     @default(0)
+  stockWarning Int     @default(10)
+  image        String?
+  isDefault    Boolean @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+  cartItems  CartItem[]
+
+  @@map("product_skus")
+}
+
+model ProductAttribute {
+  id        String   @id @default(uuid())
+  productId String
+  attrName  String
+  attrValue String
+  sort      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("product_attributes")
+}
+
+model ProductSpecGroup {
+  id        String   @id @default(uuid())
+  productId String
+  name      String   // 如 "内存容量"
+  sort      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  product Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  values  ProductSpecValue[]
+
+  @@map("product_spec_groups")
+}
+
+model ProductSpecValue {
+  id        String   @id @default(uuid())
+  groupId   String
+  value     String
+  sort      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  group ProductSpecGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@map("product_spec_values")
+}
+
+// ============================================
+// 购物车 (持久化备份，主存储为内存)
+// ============================================
+
+model CartItem {
+  id        String   @id @default(uuid())
+  userId    String
+  skuId     String
+  quantity  Int      @default(1)
+  selected  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sku  ProductSku @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, skuId])
+  @@map("cart_items")
+}
+
+// ============================================
+// 订单
+// ============================================
+
+model Order {
+  id               String   @id @default(uuid())
+  userId           String
+  orderNo          String   @unique
+  status           String   @default("PENDING_PAYMENT")  // PENDING_PAYMENT|PAID|SHIPPED|COMPLETED|CANCELED|REFUNDED
+  totalAmount      Float
+  discountAmount   Float    @default(0)
+  payAmount        Float
+  paymentMethod    String?  // ALIPAY | WECHAT
+  paymentTime      DateTime?
+  shippingAddress  String   @default("{}")  // JSON 地址快照
+  expressCompany   String?
+  expressNo        String?
+  remark           String?
+  paidAt           DateTime?
+  shippedAt        DateTime?
+  finishedAt       DateTime?
+  canceledAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user     User          @relation(fields: [userId], references: [id])
+  items    OrderItem[]
+  payments OrderPayment[]
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id           String   @id @default(uuid())
+  orderId      String
+  productId    String
+  skuId        String
+  productName  String
+  skuSpecs     String   @default("{}")  // JSON SKU 规格
+  price        Float
+  quantity     Int
+  totalPrice   Float
+  productImage String?
+  createdAt    DateTime @default(now())
+
+  order Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sku   ProductSku @relation(fields: [skuId], references: [id])
+
+  @@map("order_items")
+}
+
+model OrderPayment {
+  id            String   @id @default(uuid())
+  orderId       String
+  method        String   // ALIPAY | WECHAT
+  transactionId String?
+  amount        Float
+  status        String   @default("PENDING")  // PENDING | SUCCESS | FAILED | REFUNDED
+  paidAt        DateTime?
+  rawData       String?  // JSON 支付回调
+  createdAt     DateTime @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_payments")
+}
+
+// ============================================
+// 评价
+// ============================================
+
+model Review {
+  id          String   @id @default(uuid())
+  userId      String
+  productId   String
+  orderItemId String
+  rating      Int      // 1-5 星
+  content     String?
+  images      String   @default("[]")  // JSON
+  isAudited   Boolean  @default(false)
+  reply       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("reviews")
+}
+
+// ============================================
+// DIY 装机
+// ============================================
+
+model DiyBuild {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  items     String   @default("[]")  // JSON
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("diy_builds")
+}
+
+// ============================================
+// 兼容性规则
+// ============================================
+
+model CompatibilityRule {
+  id           String   @id @default(uuid())
+  categoryId1  String
+  categoryId2  String
+  ruleType     String   // SOCKET_MATCH | MEMORY_TYPE | POWER_CHECK | SIZE_LIMIT
+  description  String
+  requiredSpec String   @default("{}")  // JSON
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  category1 Category @relation("Category1", fields: [categoryId1], references: [id])
+  category2 Category @relation("Category2", fields: [categoryId2], references: [id])
+
+  @@map("compatibility_rules")
+}
+
+// ============================================
+// 促销 / 优惠券
+// ============================================
+
+model Promotion {
+  id          String   @id @default(uuid())
+  name        String
+  type        String   // FULL_REDUCTION | DIRECT_DISCOUNT | COUPON
+  description String?
+  rules       String   @default("{}")  // JSON
+  startTime   DateTime
+  endTime     DateTime
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("promotions")
+}
+
+model CouponTemplate {
+  id            String   @id @default(uuid())
+  name          String
+  description   String?
+  type          String   // FULL_REDUCTION | DIRECT_DISCOUNT
+  threshold     Float?   // 满减门槛
+  discountValue Float    // 减免金额
+  totalCount    Int
+  usedCount     Int      @default(0)
+  startTime     DateTime
+  endTime       DateTime
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  userCoupons UserCoupon[]
+
+  @@map("coupon_templates")
+}
+
+model UserCoupon {
+  id         String   @id @default(uuid())
+  userId     String
+  templateId String
+  isUsed     Boolean  @default(false)
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  template CouponTemplate @relation(fields: [templateId], references: [id])
+
+  @@unique([userId, templateId])
+  @@map("user_coupons")
+}
+
+// ============================================
+// 系统配置 / 运费模板
+// ============================================
+
+model SystemConfig {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     String   // JSON string
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("system_configs")
+}
+
+model ShippingTemplate {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  rules       String   @default("{}")  // JSON
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("shipping_templates")
+}
